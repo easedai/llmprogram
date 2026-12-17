@@ -42,7 +42,7 @@ input_schema:
       items:
         type: string
         enum: ["people", "organizations", "locations", "dates", "money", "contacts", "facts"]
-      description: Types of data to extract (default: all types)
+      description: "Types of data to extract (default: all types)"
       default: ["people", "organizations", "locations", "dates", "money", "contacts", "facts"]
 
 output_schema:

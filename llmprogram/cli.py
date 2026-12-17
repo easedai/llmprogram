@@ -580,7 +580,23 @@ def main():
     parser_validate = subparsers.add_parser('validate-dataset', help='Validate a JSONL dataset for fine-tuning.')
     parser_validate.add_argument('file_path', help='Path to the JSONL dataset file.')
 
+    mcp_parser = subparsers.add_parser("mcp", help="Serve program YAML files as MCP tools.")
+    mcp_parser.add_argument("directory")
+    mcp_parser.add_argument("--api-key")
+    mcp_parser.add_argument("--base-url")
+    mcp_parser.add_argument("--no-cache", action="store_true")
+    mcp_parser.add_argument("--http", action="store_true", help="Serve on localhost:8000/mcp.")
     args = parser.parse_args()
+    if args.command == "mcp":
+        try:
+            from llmprogram.mcp_server import serve
+        except ModuleNotFoundError as err:
+            if err.name != "mcp":
+                raise
+            parser.error("Install llmprogram[mcp] on Python 3.10 or newer")
+        asyncio.run(serve(args.directory, args.http, enable_cache=not args.no_cache,
+                          api_key=args.api_key, base_url=args.base_url))
+        return
 
     if args.command == 'generate-dataset':
         generate_dataset(args.database_path, args.output_path)

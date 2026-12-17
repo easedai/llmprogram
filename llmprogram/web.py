@@ -3,7 +3,6 @@
 import os
 import yaml
 import json
-from pathlib import Path
 from typing import Dict, Any, List, Optional
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Depends
 from pydantic import BaseModel, create_model
@@ -113,28 +112,15 @@ def create_pydantic_model_from_schema(schema: Dict[str, Any], model_name: str) -
 
 def load_programs_from_directory(directory: str) -> Dict[str, LLMProgram]:
     """Load all LLM programs from a directory of YAML files."""
+    from llmprogram.program_files import program_files
+
     programs = {}
-    dir_path = Path(directory)
-    
-    if not dir_path.exists():
-        raise ValueError(f"Directory {directory} does not exist")
-        
-    for yaml_file in dir_path.glob("*.yaml"):
+    for path in program_files(directory):
         try:
-            program_name = yaml_file.stem  # filename without extension
-            program = LLMProgram(str(yaml_file))
-            programs[program_name] = program
+            programs[path.stem] = LLMProgram(str(path))
         except Exception as e:
-            print(f"Warning: Could not load program from {yaml_file}: {e}")
-            
-    for yml_file in dir_path.glob("*.yml"):
-        try:
-            program_name = yml_file.stem  # filename without extension
-            program = LLMProgram(str(yml_file))
-            programs[program_name] = program
-        except Exception as e:
-            print(f"Warning: Could not load program from {yml_file}: {e}")
-            
+            print(f"Warning: Could not load program from {path}: {e}")
+
     return programs
 
 

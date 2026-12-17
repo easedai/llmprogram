@@ -461,3 +461,33 @@ Then, you can run the tests from the root directory of the project:
 ```bash
 pytest
 ```
+### Use a program directory from an MCP client
+
+On Python 3.10 or newer, install `pip install 'llmprogram[mcp]'` and set
+`OPENAI_API_KEY` in the server's environment. Each YAML's declared program
+name becomes a tool, with its input and output schemas available to the client.
+Use absolute paths when configuring desktop clients.
+
+For Claude Code:
+
+```sh
+claude mcp add --transport stdio programs -- llmprogram mcp /absolute/path/to/programs
+```
+
+For Claude Desktop or Cursor, add the following to your MCP configuration:
+
+```json
+{"mcpServers":{"programs":{"command":"llmprogram","args":["mcp","/absolute/path/to/programs"]}}}
+```
+
+For VS Code, put this in `.vscode/mcp.json`:
+
+```json
+{"servers":{"programs":{"type":"stdio","command":"llmprogram","args":["mcp","/absolute/path/to/programs"]}}}
+```
+
+Use the absolute path to the installed executable if it is outside the client's
+PATH. The default transport is stdio. For Streamable HTTP on loopback, use
+`llmprogram mcp /absolute/path/to/programs --http` and connect to
+`http://127.0.0.1:8000/mcp/`. The command accepts `--no-cache`,
+`--base-url` and `--api-key`. Prefer the environment for credentials.

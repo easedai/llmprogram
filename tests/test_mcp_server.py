@@ -1,3 +1,4 @@
+import importlib
 import shutil
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,6 +13,9 @@ from llmprogram import mcp_server  # noqa: E402
 from llmprogram.mcp_server import program_server  # noqa: E402
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+# The package re-exports the LLMProgram class under the module's name, so patch the
+# module object directly; string targets resolve to the class on Python 3.10.
+LLM_MODULE = importlib.import_module("llmprogram.LLMProgram")
 
 
 @pytest.mark.asyncio
@@ -25,10 +29,8 @@ async def test_list_and_call_programs(tmp_path, mock_openai_client, monkeypatch)
     response = mock_openai_client.chat.completions.create.return_value
     response.choices[0].message.content = '{"sentiment":"positive","score":1}'
     with (
-        patch("llmprogram.LLMProgram.AsyncOpenAI", return_value=mock_openai_client),
-        patch(
-            "llmprogram.LLMProgram.get_analytics_engine", new=AsyncMock(return_value=AsyncMock())
-        ),
+        patch.object(LLM_MODULE, "AsyncOpenAI", return_value=mock_openai_client),
+        patch.object(LLM_MODULE, "get_analytics_engine", new=AsyncMock(return_value=AsyncMock())),
     ):
         async with program_server(str(tmp_path), enable_cache=False) as server:
             async with create_connected_server_and_client_session(server) as session:
@@ -54,10 +56,8 @@ async def test_unknown_tool_and_log_id_kept_when_declared(tmp_path, mock_openai_
     response = mock_openai_client.chat.completions.create.return_value
     response.choices[0].message.content = '{"sentiment":"positive","score":1}'
     with (
-        patch("llmprogram.LLMProgram.AsyncOpenAI", return_value=mock_openai_client),
-        patch(
-            "llmprogram.LLMProgram.get_analytics_engine", new=AsyncMock(return_value=AsyncMock())
-        ),
+        patch.object(LLM_MODULE, "AsyncOpenAI", return_value=mock_openai_client),
+        patch.object(LLM_MODULE, "get_analytics_engine", new=AsyncMock(return_value=AsyncMock())),
     ):
         async with program_server(str(tmp_path), enable_cache=False) as server:
             async with create_connected_server_and_client_session(server) as session:
@@ -73,7 +73,7 @@ async def test_duplicate_program_names_are_rejected(tmp_path):
     shutil.copy(EXAMPLES / "sentiment_analysis.yaml", tmp_path / "a.yaml")
     shutil.copy(EXAMPLES / "sentiment_analysis.yaml", tmp_path / "b.yml")
     with (
-        patch("llmprogram.LLMProgram.AsyncOpenAI", return_value=AsyncMock()),
+        patch.object(LLM_MODULE, "AsyncOpenAI", return_value=AsyncMock()),
         pytest.raises(ValueError, match="Duplicate"),
     ):
         async with program_server(str(tmp_path), enable_cache=False):

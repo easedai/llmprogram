@@ -1,12 +1,16 @@
 """Unit tests for LLMProgram core functionality."""
 
+import importlib
 import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import patch, AsyncMock, MagicMock
-from pathlib import Path
 
 from llmprogram import LLMProgram
 from llmprogram.LLMProgram import LLMProgramError, LLMValidationError
+
+# The package re-exports the class under the module name, so patch via the module.
+llmprogram_module = importlib.import_module("llmprogram.LLMProgram")
 
 
 class TestLLMProgramInitialization:
@@ -32,7 +36,7 @@ class TestLLMProgramInitialization:
             cache_ttl=7200,
             max_workers=8,
             api_key="custom_key",
-            base_url="https://custom.openai.com"
+            base_url="https://custom.openai.com",
         )
         assert program.cache_manager is not None
         assert program.cache_manager.ttl == 7200
@@ -54,10 +58,13 @@ class TestTemplateRendering:
         assert result == "Process this text: Hello, world!"
 
     def test_render_template_missing_variable(self, llm_program_with_mocks):
-        """Test template rendering with missing variables."""
+        """Missing variables render as empty strings.
+
+        Templates rely on this for optional inputs (``{% if field %}``); required
+        inputs are enforced by the input schema before rendering.
+        """
         program = llm_program_with_mocks
-        with pytest.raises(Exception):  # Jinja2 will raise an UndefinedError
-            program._render_template()
+        assert program._render_template() == "Process this text: "
 
 
 class TestValidation:
@@ -129,7 +136,48 @@ class TestCaching:
         # Should not call OpenAI API
         program.client.chat.completions.create.assert_not_called()
 
-    async def test_no_cache_when_disabled(self, sample_program_yaml, sample_inputs):
+    async def test_local_cache_hit_returns_fresh_log_id_and_copy(
+        self, llm_program_with_mocks, sample_inputs
+    ):
+        """Cache hits get their own log_id and cannot mutate the cache."""
+        program = llm_program_with_mocks
+
+        result1 = await program(**sample_inputs)
+        result2 = await program(**sample_inputs)
+
+        # Each call is logged separately, so the ids must differ.
+        assert result1["log_id"] != result2["log_id"]
+
+        # Mutating a returned result must not change the cached entry.
+        result2["result"] = "mutated by caller"
+        result3 = await program(**sample_inputs)
+        assert result3["result"] == "processed text"
+        assert result3["log_id"] not in (result1["log_id"], result2["log_id"])
+        assert program.metrics["cache_hits"] == 2
+
+    async def test_redis_cache_hit_returns_fresh_log_id_and_copy(
+        self, llm_program_with_mocks, sample_inputs
+    ):
+        """Redis hits also get a log_id and a caller-owned copy."""
+        program = llm_program_with_mocks
+
+        cached_response = {"result": "cached response"}
+        program.cache_manager._redis.get.return_value = json.dumps(cached_response)
+
+        result = await program(**sample_inputs)
+        assert result["result"] == "cached response"
+        assert result["log_id"]
+
+        # The copy placed in the local cache must not see caller edits,
+        # and the next (local) hit gets yet another log_id.
+        result["result"] = "mutated by caller"
+        result2 = await program(**sample_inputs)
+        assert result2["result"] == "cached response"
+        assert result2["log_id"] != result["log_id"]
+
+    async def test_no_cache_when_disabled(
+        self, sample_program_yaml, sample_inputs, mock_analytics_engine
+    ):
         """Test that caching is disabled when cache_manager is None."""
         program = LLMProgram(str(sample_program_yaml), enable_cache=False)
 
@@ -138,6 +186,7 @@ class TestCaching:
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = '{"result": "test"}'
+        mock_response.choices[0].message.tool_calls = None
         mock_response.usage = MagicMock()
         mock_response.usage.total_tokens = 30
         mock_response.usage.prompt_tokens = 20
@@ -145,8 +194,13 @@ class TestCaching:
         program.client.chat.completions.create.return_value = mock_response
 
         # Mock analytics
-        with patch('llmprogram.LLMProgram.get_analytics_engine'):
+        with patch.object(
+            llmprogram_module,
+            "get_analytics_engine",
+            AsyncMock(return_value=mock_analytics_engine),
+        ):
             result = await program(**sample_inputs)
+        await program.__aexit__(None, None, None)
 
         # Should call OpenAI API directly
         program.client.chat.completions.create.assert_called_once()
@@ -179,7 +233,9 @@ class TestProgramExecution:
         program = llm_program_with_mocks
 
         # Mock invalid JSON response
-        program.client.chat.completions.create.return_value.choices[0].message.content = "invalid json"
+        program.client.chat.completions.create.return_value.choices[0].message.content = (
+            "invalid json"
+        )
 
         with pytest.raises(LLMProgramError, match="Failed to parse LLM response as JSON"):
             await program(**sample_inputs)
@@ -189,7 +245,9 @@ class TestProgramExecution:
         program = llm_program_with_mocks
 
         # Mock response that doesn't match output schema
-        program.client.chat.completions.create.return_value.choices[0].message.content = '{"wrong_field": "value"}'
+        program.client.chat.completions.create.return_value.choices[0].message.content = (
+            '{"wrong_field": "value"}'
+        )
 
         with pytest.raises(LLMValidationError, match="Output validation failed"):
             await program(**sample_inputs)
@@ -202,11 +260,7 @@ class TestBatchProcessing:
         """Test successful batch processing."""
         program = llm_program_with_mocks
 
-        inputs = [
-            {"text": "First input"},
-            {"text": "Second input"},
-            {"text": "Third input"}
-        ]
+        inputs = [{"text": "First input"}, {"text": "Second input"}, {"text": "Third input"}]
 
         results = await program.batch_process(inputs)
 
@@ -293,3 +347,88 @@ class TestCacheClearance:
         assert len(program._local_cache_timestamps) == 0
         # Should also call Redis clear
         program.cache_manager._redis.keys.assert_called()
+
+
+class TestToolCalls:
+    """Non-streaming tool calls run the local callback and ask the model again."""
+
+    async def test_tool_call_round_trip(self, llm_program_with_mocks, sample_inputs):
+        from types import SimpleNamespace
+
+        program = llm_program_with_mocks
+        lookup = AsyncMock(return_value={"value": 7})
+        failing = AsyncMock(side_effect=RuntimeError("tool broke"))
+        program.tools = [
+            {"name": "lookup", "parameters": {"type": "object"}, "function": lookup},
+            {"name": "failing", "function": failing},
+        ]
+        tool_message = SimpleNamespace(
+            content=None,
+            tool_calls=[
+                SimpleNamespace(
+                    id="call-1",
+                    type="function",
+                    function=SimpleNamespace(name="lookup", arguments='{"key": "x"}'),
+                ),
+                SimpleNamespace(
+                    id="call-2",
+                    type="function",
+                    function=SimpleNamespace(name="failing", arguments="{}"),
+                ),
+                SimpleNamespace(
+                    id="call-3",
+                    type="function",
+                    function=SimpleNamespace(name="unknown", arguments="{}"),
+                ),
+            ],
+        )
+        first = SimpleNamespace(
+            choices=[SimpleNamespace(message=tool_message)],
+            usage=SimpleNamespace(total_tokens=5, prompt_tokens=3, completion_tokens=2),
+        )
+        create = program.client.chat.completions.create
+        final = create.return_value
+        create.side_effect = [first, final]
+
+        result = await program(**sample_inputs)
+
+        assert result["result"] == "processed text"
+        lookup.assert_awaited_once_with(key="x")
+        assert program.metrics["tool_calls"] == 3
+        first_call, second_call = create.await_args_list
+        # The callable must not be sent to the API.
+        assert first_call.kwargs["tools"] == [
+            {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}},
+            {"type": "function", "function": {"name": "failing"}},
+        ]
+        sent = second_call.kwargs["messages"]
+        assert sent[2] == {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": f"call-{i}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": args},
+                }
+                for i, name, args in [
+                    (1, "lookup", '{"key": "x"}'),
+                    (2, "failing", "{}"),
+                    (3, "unknown", "{}"),
+                ]
+            ],
+        }
+        tool_replies = sent[3:]
+        assert tool_replies == [
+            {"role": "tool", "tool_call_id": "call-1", "content": json.dumps({"value": 7})},
+            {
+                "role": "tool",
+                "tool_call_id": "call-2",
+                "content": json.dumps({"error": "tool broke"}),
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-3",
+                "content": json.dumps({"error": "Tool unknown not found"}),
+            },
+        ]

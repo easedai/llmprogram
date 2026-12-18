@@ -14,30 +14,26 @@ with specific implementations for:
 - Replicate LoRA Training
 """
 
-import json
 import asyncio
+import json
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Dict, List, Any, Optional, Union, AsyncIterator
-from pathlib import Path
 from enum import Enum
-import tempfile
-import zipfile
-import time
-from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 import aiofiles
 import aiohttp
 from openai import AsyncOpenAI
-from openai.types.fine_tuning import FineTuningJob as OpenAIFineTuningJob
-
 
 logger = logging.getLogger(__name__)
 
 
 class FineTuningProvider(Enum):
     """Supported fine-tuning providers."""
+
     OPENAI = "openai"
     TOGETHER = "together"
     COHERE = "cohere"
@@ -51,6 +47,7 @@ class FineTuningProvider(Enum):
 
 class FineTuningMethod(Enum):
     """Supported fine-tuning methods."""
+
     SFT = "supervised_fine_tuning"  # Supervised Fine-Tuning
     DPO = "direct_preference_optimization"  # Direct Preference Optimization
     RFT = "reinforcement_fine_tuning"  # Reinforcement Fine-Tuning
@@ -62,6 +59,7 @@ class FineTuningMethod(Enum):
 
 class JobStatus(Enum):
     """Fine-tuning job status."""
+
     PENDING = "pending"
     RUNNING = "running"
     SUCCEEDED = "succeeded"
@@ -71,27 +69,30 @@ class JobStatus(Enum):
 
 class FineTuningError(Exception):
     """Exception raised for fine-tuning related errors."""
+
     pass
 
 
 @dataclass
 class DatasetConfig:
     """Configuration for fine-tuning dataset."""
+
     file_path: str
     format: str = "jsonl"  # jsonl, csv, txt
     validation_split: float = 0.1
-    max_examples: Optional[int] = None
+    max_examples: int | None = None
     shuffle: bool = True
 
     # Provider-specific configurations
-    openai_config: Dict[str, Any] = field(default_factory=dict)
-    together_config: Dict[str, Any] = field(default_factory=dict)
-    cohere_config: Dict[str, Any] = field(default_factory=dict)
+    openai_config: dict[str, Any] = field(default_factory=dict)
+    together_config: dict[str, Any] = field(default_factory=dict)
+    cohere_config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class ModelConfig:
     """Configuration for the base model and training parameters."""
+
     base_model: str
     provider: FineTuningProvider
     method: FineTuningMethod = FineTuningMethod.SFT
@@ -109,53 +110,48 @@ class ModelConfig:
     lora_dropout: float = 0.1
 
     # Provider-specific configurations
-    provider_config: Dict[str, Any] = field(default_factory=dict)
+    provider_config: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class FineTuningJob:
     """Represents a fine-tuning job."""
+
     job_id: str
     provider: FineTuningProvider
     model_config: ModelConfig
     dataset_config: DatasetConfig
     status: JobStatus = JobStatus.PENDING
-    created_at: Optional[str] = None
-    completed_at: Optional[str] = None
-    error_message: Optional[str] = None
-    metrics: Dict[str, Any] = field(default_factory=dict)
-    model_id: Optional[str] = None  # ID of the fine-tuned model
-    download_url: Optional[str] = None  # URL to download model weights
+    created_at: str | None = None
+    completed_at: str | None = None
+    error_message: str | None = None
+    metrics: dict[str, Any] = field(default_factory=dict)
+    model_id: str | None = None  # ID of the fine-tuned model
+    download_url: str | None = None  # URL to download model weights
 
 
 class DatasetValidator:
     """Validates datasets for different providers and formats."""
 
     async def validate_dataset(
-        self,
-        config: DatasetConfig,
-        provider: FineTuningProvider
-    ) -> Dict[str, Any]:
+        self, config: DatasetConfig, provider: FineTuningProvider
+    ) -> dict[str, Any]:
         """Validate dataset format and content for specific provider."""
-        validation_result = {
+        validation_result: dict[str, Any] = {
             "valid": False,
             "errors": [],
             "warnings": [],
-            "stats": {}
+            "stats": {},
         }
 
         try:
-            async with aiofiles.open(config.file_path, 'r') as f:
+            async with aiofiles.open(config.file_path) as f:
                 content = await f.read()
 
             if config.format == "jsonl":
-                validation_result = await self._validate_jsonl(
-                    content, provider, validation_result
-                )
+                validation_result = await self._validate_jsonl(content, provider, validation_result)
             elif config.format == "csv":
-                validation_result = await self._validate_csv(
-                    content, provider, validation_result
-                )
+                validation_result = await self._validate_csv(content, provider, validation_result)
             else:
                 validation_result["errors"].append(f"Unsupported format: {config.format}")
 
@@ -167,13 +163,10 @@ class DatasetValidator:
         return validation_result
 
     async def _validate_jsonl(
-        self,
-        content: str,
-        provider: FineTuningProvider,
-        result: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, content: str, provider: FineTuningProvider, result: dict[str, Any]
+    ) -> dict[str, Any]:
         """Validate JSONL format for specific provider."""
-        lines = content.strip().split('\n')
+        lines = content.strip().split("\n")
         valid_lines = 0
 
         for i, line in enumerate(lines):
@@ -189,7 +182,7 @@ class DatasetValidator:
         result["stats"] = {
             "total_lines": len(lines),
             "valid_lines": valid_lines,
-            "invalid_lines": len(lines) - valid_lines
+            "invalid_lines": len(lines) - valid_lines,
         }
 
         if valid_lines >= self._get_min_examples(provider):
@@ -202,11 +195,8 @@ class DatasetValidator:
         return result
 
     async def _validate_csv(
-        self,
-        content: str,
-        provider: FineTuningProvider,
-        result: Dict[str, Any]
-    ) -> Dict[str, Any]:
+        self, content: str, provider: FineTuningProvider, result: dict[str, Any]
+    ) -> dict[str, Any]:
         """Validate CSV format for specific provider."""
         import csv
         import io
@@ -223,7 +213,7 @@ class DatasetValidator:
         result["stats"] = {
             "total_lines": total_lines,
             "valid_lines": valid_lines,
-            "invalid_lines": total_lines - valid_lines
+            "invalid_lines": total_lines - valid_lines,
         }
 
         if valid_lines >= self._get_min_examples(provider):
@@ -235,7 +225,7 @@ class DatasetValidator:
 
         return result
 
-    async def _validate_example(self, data: Dict[str, Any], provider: FineTuningProvider) -> bool:
+    async def _validate_example(self, data: dict[str, Any], provider: FineTuningProvider) -> bool:
         """Validate a single training example for specific provider."""
         if provider == FineTuningProvider.OPENAI:
             return "messages" in data and isinstance(data["messages"], list)
@@ -248,7 +238,9 @@ class DatasetValidator:
         # Add validation for other providers
         return True
 
-    async def _validate_csv_example(self, row: Dict[str, Any], provider: FineTuningProvider) -> bool:
+    async def _validate_csv_example(
+        self, row: dict[str, Any], provider: FineTuningProvider
+    ) -> bool:
         """Validate a single CSV row for specific provider."""
         if provider == FineTuningProvider.COHERE:
             return "text" in row and "label" in row
@@ -271,22 +263,22 @@ class DatasetValidator:
         return min_examples.get(provider, 10)
 
     @staticmethod
-    def validate_jsonl_format(file_path: str) -> Dict[str, Any]:
+    def validate_jsonl_format(file_path: str) -> dict[str, Any]:
         """Legacy method for OpenAI JSONL validation."""
-        stats = {
+        stats: dict[str, Any] = {
             "total_lines": 0,
             "valid_lines": 0,
             "invalid_lines": 0,
             "errors": [],
             "warnings": [],
             "avg_tokens": 0,
-            "token_distribution": {"min": float('inf'), "max": 0, "total": 0}
+            "token_distribution": {"min": float("inf"), "max": 0, "total": 0},
         }
 
         if not Path(file_path).exists():
             raise FineTuningError(f"Dataset file not found: {file_path}")
 
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, encoding="utf-8") as f:
             for line_num, line in enumerate(f, 1):
                 stats["total_lines"] += 1
                 line = line.strip()
@@ -308,36 +300,56 @@ class DatasetValidator:
 
                         for msg_idx, msg in enumerate(data["messages"]):
                             if not isinstance(msg, dict):
-                                stats["errors"].append(f"Line {line_num}, message {msg_idx}: Must be a dict")
+                                stats["errors"].append(
+                                    f"Line {line_num}, message {msg_idx}: Must be a dict"
+                                )
                                 break
                             if "role" not in msg or "content" not in msg:
-                                stats["errors"].append(f"Line {line_num}, message {msg_idx}: Missing 'role' or 'content'")
+                                stats["errors"].append(
+                                    f"Line {line_num}, message {msg_idx}: Missing 'role' or 'content'"
+                                )
                                 break
                             if msg["role"] not in ["system", "user", "assistant"]:
-                                stats["errors"].append(f"Line {line_num}, message {msg_idx}: Invalid role '{msg['role']}'")
+                                stats["errors"].append(
+                                    f"Line {line_num}, message {msg_idx}: Invalid role '{msg['role']}'"
+                                )
                                 break
                         else:
                             stats["valid_lines"] += 1
                             # Estimate tokens (rough approximation: 1 token ≈ 4 characters)
-                            total_chars = sum(len(str(msg.get("content", ""))) for msg in data["messages"])
+                            total_chars = sum(
+                                len(str(msg.get("content", ""))) for msg in data["messages"]
+                            )
                             estimated_tokens = total_chars // 4
                             stats["token_distribution"]["total"] += estimated_tokens
-                            stats["token_distribution"]["min"] = min(stats["token_distribution"]["min"], estimated_tokens)
-                            stats["token_distribution"]["max"] = max(stats["token_distribution"]["max"], estimated_tokens)
+                            stats["token_distribution"]["min"] = min(
+                                stats["token_distribution"]["min"], estimated_tokens
+                            )
+                            stats["token_distribution"]["max"] = max(
+                                stats["token_distribution"]["max"], estimated_tokens
+                            )
 
                     elif "instruction" in data and "output" in data:
                         # Legacy instruction format - convert to chat format
-                        stats["warnings"].append(f"Line {line_num}: Legacy format detected (instruction/output)")
+                        stats["warnings"].append(
+                            f"Line {line_num}: Legacy format detected (instruction/output)"
+                        )
                         stats["valid_lines"] += 1
 
                         total_chars = len(data["instruction"]) + len(data["output"])
                         estimated_tokens = total_chars // 4
                         stats["token_distribution"]["total"] += estimated_tokens
-                        stats["token_distribution"]["min"] = min(stats["token_distribution"]["min"], estimated_tokens)
-                        stats["token_distribution"]["max"] = max(stats["token_distribution"]["max"], estimated_tokens)
+                        stats["token_distribution"]["min"] = min(
+                            stats["token_distribution"]["min"], estimated_tokens
+                        )
+                        stats["token_distribution"]["max"] = max(
+                            stats["token_distribution"]["max"], estimated_tokens
+                        )
 
                     else:
-                        stats["errors"].append(f"Line {line_num}: Missing required fields ('messages' or 'instruction'+'output')")
+                        stats["errors"].append(
+                            f"Line {line_num}: Missing required fields ('messages' or 'instruction'+'output')"
+                        )
                         stats["invalid_lines"] += 1
 
                 except json.JSONDecodeError as e:
@@ -347,19 +359,23 @@ class DatasetValidator:
         # Calculate averages
         if stats["valid_lines"] > 0:
             stats["avg_tokens"] = stats["token_distribution"]["total"] / stats["valid_lines"]
-            if stats["token_distribution"]["min"] == float('inf'):
+            if stats["token_distribution"]["min"] == float("inf"):
                 stats["token_distribution"]["min"] = 0
 
         return stats
 
     @staticmethod
-    def convert_legacy_format(input_path: str, output_path: str, system_prompt: Optional[str] = None) -> int:
+    def convert_legacy_format(
+        input_path: str, output_path: str, system_prompt: str | None = None
+    ) -> int:
         """Convert legacy instruction/output format to chat completion format."""
         converted_count = 0
         default_system = system_prompt or "You are a helpful assistant."
 
-        with open(input_path, 'r', encoding='utf-8') as infile, \
-             open(output_path, 'w', encoding='utf-8') as outfile:
+        with (
+            open(input_path, encoding="utf-8") as infile,
+            open(output_path, "w", encoding="utf-8") as outfile,
+        ):
 
             for line_num, line in enumerate(infile, 1):
                 line = line.strip()
@@ -371,18 +387,18 @@ class DatasetValidator:
 
                     if "messages" in data:
                         # Already in chat format
-                        outfile.write(line + '\n')
+                        outfile.write(line + "\n")
                         converted_count += 1
                     elif "instruction" in data and "output" in data:
                         # Convert to chat format
                         messages = [
                             {"role": "system", "content": default_system},
                             {"role": "user", "content": data["instruction"]},
-                            {"role": "assistant", "content": data["output"]}
+                            {"role": "assistant", "content": data["output"]},
                         ]
 
                         chat_data = {"messages": messages}
-                        outfile.write(json.dumps(chat_data) + '\n')
+                        outfile.write(json.dumps(chat_data) + "\n")
                         converted_count += 1
                     else:
                         logger.warning(f"Line {line_num}: Unrecognized format, skipping")
@@ -396,15 +412,13 @@ class DatasetValidator:
 class BaseFineTuningProvider(ABC):
     """Abstract base class for fine-tuning providers."""
 
-    def __init__(self, api_key: str, **kwargs):
+    def __init__(self, api_key: str, **kwargs: Any) -> None:
         self.api_key = api_key
         self.config = kwargs
 
     @abstractmethod
     async def create_job(
-        self,
-        model_config: ModelConfig,
-        dataset_config: DatasetConfig
+        self, model_config: ModelConfig, dataset_config: DatasetConfig
     ) -> FineTuningJob:
         """Create a fine-tuning job."""
         pass
@@ -420,7 +434,7 @@ class BaseFineTuningProvider(ABC):
         pass
 
     @abstractmethod
-    async def list_jobs(self) -> List[FineTuningJob]:
+    async def list_jobs(self) -> list[FineTuningJob]:
         """List all fine-tuning jobs."""
         pass
 
@@ -436,14 +450,12 @@ class OpenAIFineTuningProvider(BaseFineTuningProvider):
     - Vision fine-tuning for GPT-4o
     """
 
-    def __init__(self, api_key: str, **kwargs):
+    def __init__(self, api_key: str, **kwargs: Any) -> None:
         super().__init__(api_key, **kwargs)
         self.client = AsyncOpenAI(api_key=api_key)
 
     async def create_job(
-        self,
-        model_config: ModelConfig,
-        dataset_config: DatasetConfig
+        self, model_config: ModelConfig, dataset_config: DatasetConfig
     ) -> FineTuningJob:
         """Create OpenAI fine-tuning job following Model Optimization Guide."""
 
@@ -451,14 +463,14 @@ class OpenAIFineTuningProvider(BaseFineTuningProvider):
         file_id = await self._upload_dataset(dataset_config.file_path)
 
         # Prepare job configuration
-        job_config = {
+        job_config: dict[str, Any] = {
             "training_file": file_id,
             "model": model_config.base_model,
             "hyperparameters": {
                 "learning_rate_multiplier": model_config.learning_rate * 10,  # OpenAI format
                 "batch_size": model_config.batch_size,
                 "n_epochs": model_config.epochs,
-            }
+            },
         }
 
         # Add method-specific configurations
@@ -479,23 +491,20 @@ class OpenAIFineTuningProvider(BaseFineTuningProvider):
                 model_config=model_config,
                 dataset_config=dataset_config,
                 status=JobStatus(openai_job.status),
-                created_at=str(openai_job.created_at) if openai_job.created_at else None
+                created_at=str(openai_job.created_at) if openai_job.created_at else None,
             )
 
         except Exception as e:
-            raise FineTuningError(f"Failed to create OpenAI fine-tuning job: {str(e)}")
+            raise FineTuningError(f"Failed to create OpenAI fine-tuning job: {str(e)}") from e
 
     async def _upload_dataset(self, file_path: str) -> str:
         """Upload dataset file to OpenAI."""
         try:
-            with open(file_path, 'rb') as f:
-                response = await self.client.files.create(
-                    file=f,
-                    purpose="fine-tune"
-                )
+            with open(file_path, "rb") as f:
+                response = await self.client.files.create(file=f, purpose="fine-tune")
             return response.id
         except Exception as e:
-            raise FineTuningError(f"Failed to upload dataset to OpenAI: {str(e)}")
+            raise FineTuningError(f"Failed to upload dataset to OpenAI: {str(e)}") from e
 
     async def get_job_status(self, job_id: str) -> FineTuningJob:
         """Get OpenAI fine-tuning job status."""
@@ -506,18 +515,17 @@ class OpenAIFineTuningProvider(BaseFineTuningProvider):
                 job_id=openai_job.id,
                 provider=FineTuningProvider.OPENAI,
                 model_config=ModelConfig(
-                    base_model=openai_job.model,
-                    provider=FineTuningProvider.OPENAI
+                    base_model=openai_job.model, provider=FineTuningProvider.OPENAI
                 ),
                 dataset_config=DatasetConfig(file_path=""),  # Not returned
                 status=JobStatus(openai_job.status),
                 created_at=str(openai_job.created_at) if openai_job.created_at else None,
                 completed_at=str(openai_job.finished_at) if openai_job.finished_at else None,
                 error_message=openai_job.error.message if openai_job.error else None,
-                model_id=openai_job.fine_tuned_model
+                model_id=openai_job.fine_tuned_model,
             )
         except Exception as e:
-            raise FineTuningError(f"Failed to get OpenAI job status: {str(e)}")
+            raise FineTuningError(f"Failed to get OpenAI job status: {str(e)}") from e
 
     async def cancel_job(self, job_id: str) -> bool:
         """Cancel OpenAI fine-tuning job."""
@@ -527,30 +535,33 @@ class OpenAIFineTuningProvider(BaseFineTuningProvider):
         except Exception:
             return False
 
-    async def list_jobs(self) -> List[FineTuningJob]:
+    async def list_jobs(self) -> list[FineTuningJob]:
         """List OpenAI fine-tuning jobs."""
         try:
             jobs_list = await self.client.fine_tuning.jobs.list()
 
             jobs = []
             for openai_job in jobs_list.data:
-                jobs.append(FineTuningJob(
-                    job_id=openai_job.id,
-                    provider=FineTuningProvider.OPENAI,
-                    model_config=ModelConfig(
-                        base_model=openai_job.model,
-                        provider=FineTuningProvider.OPENAI
-                    ),
-                    dataset_config=DatasetConfig(file_path=""),
-                    status=JobStatus(openai_job.status),
-                    created_at=str(openai_job.created_at) if openai_job.created_at else None,
-                    completed_at=str(openai_job.finished_at) if openai_job.finished_at else None,
-                    model_id=openai_job.fine_tuned_model
-                ))
+                jobs.append(
+                    FineTuningJob(
+                        job_id=openai_job.id,
+                        provider=FineTuningProvider.OPENAI,
+                        model_config=ModelConfig(
+                            base_model=openai_job.model, provider=FineTuningProvider.OPENAI
+                        ),
+                        dataset_config=DatasetConfig(file_path=""),
+                        status=JobStatus(openai_job.status),
+                        created_at=str(openai_job.created_at) if openai_job.created_at else None,
+                        completed_at=(
+                            str(openai_job.finished_at) if openai_job.finished_at else None
+                        ),
+                        model_id=openai_job.fine_tuned_model,
+                    )
+                )
 
             return jobs
         except Exception as e:
-            raise FineTuningError(f"Failed to list OpenAI jobs: {str(e)}")
+            raise FineTuningError(f"Failed to list OpenAI jobs: {str(e)}") from e
 
 
 class TogetherAIFineTuningProvider(BaseFineTuningProvider):
@@ -565,28 +576,26 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
     - Multiple model families (Llama 3.1, etc.)
     """
 
-    def __init__(self, api_key: str, **kwargs):
+    def __init__(self, api_key: str, **kwargs: Any) -> None:
         super().__init__(api_key, **kwargs)
         self.base_url = kwargs.get("base_url", "https://api.together.xyz/v1")
 
     async def create_job(
-        self,
-        model_config: ModelConfig,
-        dataset_config: DatasetConfig
+        self, model_config: ModelConfig, dataset_config: DatasetConfig
     ) -> FineTuningJob:
         """Create Together.ai fine-tuning job."""
 
         # Upload dataset
         file_id = await self._upload_dataset(dataset_config.file_path)
 
-        job_config = {
+        job_config: dict[str, Any] = {
             "training_file": file_id,
             "model": model_config.base_model,
             "hyperparameters": {
                 "learning_rate": model_config.learning_rate,
                 "batch_size": model_config.batch_size,
                 "n_epochs": model_config.epochs,
-            }
+            },
         }
 
         # Add LoRA configuration
@@ -608,9 +617,9 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
                 f"{self.base_url}/fine-tuning/jobs",
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
                 },
-                json=job_config
+                json=job_config,
             ) as response:
                 result = await response.json()
 
@@ -621,7 +630,7 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
                         model_config=model_config,
                         dataset_config=dataset_config,
                         status=JobStatus.PENDING,
-                        created_at=result.get("created_at")
+                        created_at=result.get("created_at"),
                     )
                 else:
                     raise FineTuningError(f"Failed to create Together.ai job: {result}")
@@ -629,19 +638,20 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
     async def _upload_dataset(self, file_path: str) -> str:
         """Upload dataset to Together.ai."""
         async with aiohttp.ClientSession() as session:
-            with open(file_path, 'rb') as f:
+            with open(file_path, "rb") as f:
                 data = aiohttp.FormData()
-                data.add_field('file', f, filename=Path(file_path).name)
-                data.add_field('purpose', 'fine-tune')
+                data.add_field("file", f, filename=Path(file_path).name)
+                data.add_field("purpose", "fine-tune")
 
                 async with session.post(
                     f"{self.base_url}/files",
                     headers={"Authorization": f"Bearer {self.api_key}"},
-                    data=data
+                    data=data,
                 ) as response:
                     result = await response.json()
                     if response.status == 200:
-                        return result["id"]
+                        file_id: str = result["id"]
+                        return file_id
                     else:
                         raise FineTuningError(f"Failed to upload to Together.ai: {result}")
 
@@ -650,7 +660,7 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 f"{self.base_url}/fine-tuning/jobs/{job_id}",
-                headers={"Authorization": f"Bearer {self.api_key}"}
+                headers={"Authorization": f"Bearer {self.api_key}"},
             ) as response:
                 result = await response.json()
 
@@ -658,12 +668,11 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
                     job_id=result["id"],
                     provider=FineTuningProvider.TOGETHER,
                     model_config=ModelConfig(
-                        base_model=result["model"],
-                        provider=FineTuningProvider.TOGETHER
+                        base_model=result["model"], provider=FineTuningProvider.TOGETHER
                     ),
                     dataset_config=DatasetConfig(file_path=""),
                     status=JobStatus(result["status"]),
-                    model_id=result.get("fine_tuned_model")
+                    model_id=result.get("fine_tuned_model"),
                 )
 
     async def cancel_job(self, job_id: str) -> bool:
@@ -671,16 +680,16 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 f"{self.base_url}/fine-tuning/jobs/{job_id}/cancel",
-                headers={"Authorization": f"Bearer {self.api_key}"}
+                headers={"Authorization": f"Bearer {self.api_key}"},
             ) as response:
                 return response.status == 200
 
-    async def list_jobs(self) -> List[FineTuningJob]:
+    async def list_jobs(self) -> list[FineTuningJob]:
         """List Together.ai jobs."""
         async with aiohttp.ClientSession() as session:
             async with session.get(
                 f"{self.base_url}/fine-tuning/jobs",
-                headers={"Authorization": f"Bearer {self.api_key}"}
+                headers={"Authorization": f"Bearer {self.api_key}"},
             ) as response:
                 result = await response.json()
 
@@ -689,12 +698,11 @@ class TogetherAIFineTuningProvider(BaseFineTuningProvider):
                         job_id=job["id"],
                         provider=FineTuningProvider.TOGETHER,
                         model_config=ModelConfig(
-                            base_model=job["model"],
-                            provider=FineTuningProvider.TOGETHER
+                            base_model=job["model"], provider=FineTuningProvider.TOGETHER
                         ),
                         dataset_config=DatasetConfig(file_path=""),
                         status=JobStatus(job["status"]),
-                        model_id=job.get("fine_tuned_model")
+                        model_id=job.get("fine_tuned_model"),
                     )
                     for job in result.get("data", [])
                 ]
@@ -708,15 +716,13 @@ class FineTuningManager:
     providers while handling provider-specific configurations and optimizations.
     """
 
-    def __init__(self):
-        self.providers: Dict[FineTuningProvider, BaseFineTuningProvider] = {}
+    def __init__(self) -> None:
+        self.providers: dict[FineTuningProvider, BaseFineTuningProvider] = {}
         self.validator = DatasetValidator()
 
     def register_provider(
-        self,
-        provider_type: FineTuningProvider,
-        provider: BaseFineTuningProvider
-    ):
+        self, provider_type: FineTuningProvider, provider: BaseFineTuningProvider
+    ) -> None:
         """Register a fine-tuning provider."""
         self.providers[provider_type] = provider
         logger.info(f"Registered fine-tuning provider: {provider_type.value}")
@@ -725,7 +731,7 @@ class FineTuningManager:
         self,
         model_config: ModelConfig,
         dataset_config: DatasetConfig,
-        validate_dataset: bool = True
+        validate_dataset: bool = True,
     ) -> FineTuningJob:
         """Create a fine-tuning job with the specified provider."""
 
@@ -749,11 +755,7 @@ class FineTuningManager:
         logger.info(f"Created fine-tuning job {job.job_id} with {model_config.provider.value}")
         return job
 
-    async def get_job_status(
-        self,
-        job_id: str,
-        provider: FineTuningProvider
-    ) -> FineTuningJob:
+    async def get_job_status(self, job_id: str, provider: FineTuningProvider) -> FineTuningJob:
         """Get the status of a fine-tuning job."""
         if provider not in self.providers:
             raise ValueError(f"Provider {provider.value} not registered")
@@ -761,10 +763,7 @@ class FineTuningManager:
         return await self.providers[provider].get_job_status(job_id)
 
     async def monitor_job(
-        self,
-        job_id: str,
-        provider: FineTuningProvider,
-        poll_interval: int = 30
+        self, job_id: str, provider: FineTuningProvider, poll_interval: int = 30
     ) -> AsyncIterator[FineTuningJob]:
         """Monitor a fine-tuning job until completion."""
         while True:
@@ -776,53 +775,61 @@ class FineTuningManager:
 
             await asyncio.sleep(poll_interval)
 
-    async def cancel_job(
-        self,
-        job_id: str,
-        provider: FineTuningProvider
-    ) -> bool:
+    async def cancel_job(self, job_id: str, provider: FineTuningProvider) -> bool:
         """Cancel a fine-tuning job."""
         if provider not in self.providers:
             raise ValueError(f"Provider {provider.value} not registered")
 
         return await self.providers[provider].cancel_job(job_id)
 
-    async def list_jobs(self, provider: FineTuningProvider) -> List[FineTuningJob]:
+    async def list_jobs(self, provider: FineTuningProvider) -> list[FineTuningJob]:
         """List all fine-tuning jobs for a provider."""
         if provider not in self.providers:
             raise ValueError(f"Provider {provider.value} not registered")
 
         return await self.providers[provider].list_jobs()
 
-    def get_provider_capabilities(self, provider: FineTuningProvider) -> Dict[str, Any]:
+    def get_provider_capabilities(self, provider: FineTuningProvider) -> dict[str, Any]:
         """Get capabilities and limitations of a specific provider."""
         capabilities = {
             FineTuningProvider.OPENAI: {
-                "supported_methods": [FineTuningMethod.SFT, FineTuningMethod.DPO, FineTuningMethod.RFT],
+                "supported_methods": [
+                    FineTuningMethod.SFT,
+                    FineTuningMethod.DPO,
+                    FineTuningMethod.RFT,
+                ],
                 "supported_models": ["gpt-4o-mini", "gpt-3.5-turbo", "davinci-002", "babbage-002"],
                 "max_file_size": "512MB",
                 "min_examples": 10,
                 "max_examples": 100000,
                 "cost_per_token": 0.000025,
-                "features": ["epoch_checkpoints", "vision_finetuning", "structured_outputs"]
+                "features": ["epoch_checkpoints", "vision_finetuning", "structured_outputs"],
             },
             FineTuningProvider.TOGETHER: {
-                "supported_methods": [FineTuningMethod.SFT, FineTuningMethod.LORA, FineTuningMethod.DPO],
+                "supported_methods": [
+                    FineTuningMethod.SFT,
+                    FineTuningMethod.LORA,
+                    FineTuningMethod.DPO,
+                ],
                 "supported_models": ["meta-llama/Llama-3.1-8B", "meta-llama/Llama-3.1-70B"],
                 "max_context_length": 32768,
                 "min_examples": 5,
                 "max_examples": 50000,
-                "features": ["long_context", "conversation_data", "lora_training"]
+                "features": ["long_context", "conversation_data", "lora_training"],
             },
             # Add other providers...
         }
 
         return capabilities.get(provider, {})
 
-    async def prepare_dataset(self, program_db_path: str, output_path: str,
-                            system_prompt: Optional[str] = None,
-                            max_examples: Optional[int] = None,
-                            validation_split: float = 0.1) -> Dict[str, str]:
+    async def prepare_dataset(
+        self,
+        program_db_path: str,
+        output_path: str,
+        system_prompt: str | None = None,
+        max_examples: int | None = None,
+        validation_split: float = 0.1,
+    ) -> dict[str, Any]:
         """Prepare dataset from program logs for fine-tuning.
 
         Args:
@@ -859,9 +866,11 @@ class FineTuningManager:
 
             for llm_input, llm_output, function_input, function_output in rows:
                 try:
-                    # Parse the function input/output for better context
-                    func_input = json.loads(function_input) if function_input else {}
-                    func_output = json.loads(function_output) if function_output else {}
+                    # Skip rows whose logged function input/output is not valid JSON
+                    if function_input:
+                        json.loads(function_input)
+                    if function_output:
+                        json.loads(function_output)
 
                     # Use system prompt if provided, otherwise extract from llm_input
                     if system_prompt:
@@ -869,8 +878,10 @@ class FineTuningManager:
                         system_content = system_prompt
                     else:
                         # Try to split system and user content from llm_input
-                        parts = llm_input.split('\n\n', 1)
-                        if len(parts) == 2 and parts[0].startswith(('You are', 'System:', 'Assistant:')):
+                        parts = llm_input.split("\n\n", 1)
+                        if len(parts) == 2 and parts[0].startswith(
+                            ("You are", "System:", "Assistant:")
+                        ):
                             system_content = parts[0]
                             user_content = parts[1]
                         else:
@@ -880,7 +891,7 @@ class FineTuningManager:
                     messages = [
                         {"role": "system", "content": system_content},
                         {"role": "user", "content": user_content},
-                        {"role": "assistant", "content": llm_output}
+                        {"role": "assistant", "content": llm_output},
                     ]
 
                     examples.append({"messages": messages})
@@ -892,7 +903,9 @@ class FineTuningManager:
             conn.close()
 
         except Exception as e:
-            raise FineTuningError(f"Failed to read from database {program_db_path}: {str(e)}")
+            raise FineTuningError(
+                f"Failed to read from database {program_db_path}: {str(e)}"
+            ) from e
 
         if not examples:
             raise FineTuningError(f"No valid examples found in {program_db_path}")
@@ -904,33 +917,35 @@ class FineTuningManager:
 
         # Write training file
         train_path = f"{output_path}_train.jsonl"
-        with open(train_path, 'w', encoding='utf-8') as f:
+        with open(train_path, "w", encoding="utf-8") as f:
             for example in train_examples:
-                f.write(json.dumps(example) + '\n')
+                f.write(json.dumps(example) + "\n")
 
         # Write validation file (if we have validation examples)
         val_path = None
         if val_examples:
             val_path = f"{output_path}_val.jsonl"
-            with open(val_path, 'w', encoding='utf-8') as f:
+            with open(val_path, "w", encoding="utf-8") as f:
                 for example in val_examples:
-                    f.write(json.dumps(example) + '\n')
+                    f.write(json.dumps(example) + "\n")
 
-        logger.info(f"Prepared dataset: {len(train_examples)} training, {len(val_examples)} validation examples")
+        logger.info(
+            f"Prepared dataset: {len(train_examples)} training, {len(val_examples)} validation examples"
+        )
 
         return {
             "training_file": train_path,
             "validation_file": val_path,
             "total_examples": len(examples),
             "training_examples": len(train_examples),
-            "validation_examples": len(val_examples)
+            "validation_examples": len(val_examples),
         }
 
 
 class FineTuningWorkflow:
     """Complete workflow for fine-tuning from program logs."""
 
-    def __init__(self, api_key: Optional[str] = None):
+    def __init__(self, api_key: str | None = None):
         """Initialize workflow manager."""
         self.manager = FineTuningManager()
         self.validator = DatasetValidator()
@@ -940,16 +955,18 @@ class FineTuningWorkflow:
             openai_provider = OpenAIFineTuningProvider(api_key)
             self.manager.register_provider(FineTuningProvider.OPENAI, openai_provider)
 
-    async def finetune_from_program(self,
-                                  program_db_path: str,
-                                  model: str = "gpt-3.5-turbo",
-                                  output_dir: str = "./finetuning",
-                                  system_prompt: Optional[str] = None,
-                                  max_examples: Optional[int] = None,
-                                  hyperparameters: Optional[Dict[str, Any]] = None,
-                                  suffix: Optional[str] = None,
-                                  wait_for_completion: bool = True,
-                                  provider: FineTuningProvider = FineTuningProvider.OPENAI) -> Dict[str, Any]:
+    async def finetune_from_program(
+        self,
+        program_db_path: str,
+        model: str = "gpt-3.5-turbo",
+        output_dir: str = "./finetuning",
+        system_prompt: str | None = None,
+        max_examples: int | None = None,
+        hyperparameters: dict[str, Any] | None = None,
+        suffix: str | None = None,
+        wait_for_completion: bool = True,
+        provider: FineTuningProvider = FineTuningProvider.OPENAI,
+    ) -> dict[str, Any]:
         """Complete fine-tuning workflow from program database.
 
         Args:
@@ -970,7 +987,7 @@ class FineTuningWorkflow:
         Path(output_dir).mkdir(parents=True, exist_ok=True)
 
         # Step 1: Prepare dataset
-        program_name = Path(program_db_path).stem.replace('.db', '')
+        program_name = Path(program_db_path).stem.replace(".db", "")
         dataset_base = Path(output_dir) / f"{program_name}_dataset"
 
         logger.info("Step 1: Preparing dataset from program logs...")
@@ -978,7 +995,7 @@ class FineTuningWorkflow:
             program_db_path,
             str(dataset_base),
             system_prompt=system_prompt,
-            max_examples=max_examples
+            max_examples=max_examples,
         )
 
         # Step 2: Validate dataset
@@ -986,15 +1003,15 @@ class FineTuningWorkflow:
         train_stats = self.validator.validate_jsonl_format(dataset_info["training_file"])
 
         if train_stats["invalid_lines"] > 0:
-            raise FineTuningError(f"Dataset validation failed: {train_stats['invalid_lines']} invalid lines")
+            raise FineTuningError(
+                f"Dataset validation failed: {train_stats['invalid_lines']} invalid lines"
+            )
 
         logger.info(f"Dataset validation passed: {train_stats['valid_lines']} valid examples")
 
         # Step 3: Create fine-tuning configuration
         model_config = ModelConfig(
-            base_model=model,
-            provider=provider,
-            provider_config=hyperparameters or {}
+            base_model=model, provider=provider, provider_config=hyperparameters or {}
         )
 
         dataset_config = DatasetConfig(file_path=dataset_info["training_file"])
@@ -1009,7 +1026,7 @@ class FineTuningWorkflow:
             "dataset_info": dataset_info,
             "training_stats": train_stats,
             "model": model,
-            "suffix": suffix
+            "suffix": suffix,
         }
 
         # Step 5: Wait for completion (optional)
@@ -1027,12 +1044,15 @@ class FineTuningWorkflow:
                     result["error_message"] = updated_job.error_message
                     break
         else:
-            logger.info(f"Fine-tuning job {job.job_id} started. Use 'llmprogram finetune status {job.job_id}' to check progress.")
+            logger.info(
+                f"Fine-tuning job {job.job_id} started. Use 'llmprogram finetune status {job.job_id}' to check progress."
+            )
 
         return result
 
 
 # Convenience functions for common workflows
+
 
 async def create_openai_fine_tuning_job(
     api_key: str,
@@ -1041,7 +1061,7 @@ async def create_openai_fine_tuning_job(
     learning_rate: float = 0.0001,
     epochs: int = 3,
     method: FineTuningMethod = FineTuningMethod.SFT,
-    **kwargs
+    **kwargs: Any,
 ) -> FineTuningJob:
     """Convenience function for OpenAI fine-tuning following Model Optimization Guide."""
 
@@ -1054,7 +1074,7 @@ async def create_openai_fine_tuning_job(
         provider=FineTuningProvider.OPENAI,
         method=method,
         learning_rate=learning_rate,
-        epochs=epochs
+        epochs=epochs,
     )
 
     dataset_config = DatasetConfig(file_path=dataset_path)
@@ -1070,7 +1090,7 @@ async def create_together_fine_tuning_job(
     epochs: int = 3,
     method: FineTuningMethod = FineTuningMethod.LORA,
     lora_rank: int = 8,
-    **kwargs
+    **kwargs: Any,
 ) -> FineTuningJob:
     """Convenience function for Together.ai fine-tuning following their quickstart."""
 
@@ -1084,7 +1104,7 @@ async def create_together_fine_tuning_job(
         method=method,
         learning_rate=learning_rate,
         epochs=epochs,
-        lora_rank=lora_rank
+        lora_rank=lora_rank,
     )
 
     dataset_config = DatasetConfig(file_path=dataset_path)

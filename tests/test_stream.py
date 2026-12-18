@@ -1,15 +1,18 @@
 """Exercise streaming with mocked completions and local tool callbacks."""
 
+import importlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
 from llmprogram.LLMProgram import LLMProgram, LLMProgramError
+
+# The package re-exports the class under the module name, so patch via the module.
+llmprogram_module = importlib.import_module("llmprogram.LLMProgram")
 
 
 async def chunks(*items: SimpleNamespace) -> AsyncIterator[SimpleNamespace]:
@@ -18,13 +21,13 @@ async def chunks(*items: SimpleNamespace) -> AsyncIterator[SimpleNamespace]:
 
 
 def chunk(
-    *calls: SimpleNamespace, text: Optional[str] = None, finish: Optional[str] = None
+    *calls: SimpleNamespace, text: str | None = None, finish: str | None = None
 ) -> SimpleNamespace:
     delta = SimpleNamespace(content=text, tool_calls=calls or None)
     return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish)])
 
 
-def part(index: int, args: str, identifier: Optional[str] = None) -> SimpleNamespace:
+def part(index: int, args: str, identifier: str | None = None) -> SimpleNamespace:
     function = SimpleNamespace(name="lookup" if identifier else None, arguments=args)
     return SimpleNamespace(index=index, id=identifier, function=function)
 
@@ -33,7 +36,7 @@ def part(index: int, args: str, identifier: Optional[str] = None) -> SimpleNames
 async def program(
     sample_program_yaml: Path, mock_openai_client: AsyncMock
 ) -> AsyncIterator[LLMProgram]:
-    with patch("llmprogram.LLMProgram.AsyncOpenAI", return_value=mock_openai_client):
+    with patch.object(llmprogram_module, "AsyncOpenAI", return_value=mock_openai_client):
         async with LLMProgram(str(sample_program_yaml), enable_cache=False) as instance:
             yield instance
 
@@ -130,7 +133,7 @@ async def test_tool_error_reaches_model(program: LLMProgram) -> None:
 
 
 @pytest.mark.parametrize("finish", [None, "length"])
-async def test_unfinished_call_never_runs(program: LLMProgram, finish: Optional[str]) -> None:
+async def test_unfinished_call_never_runs(program: LLMProgram, finish: str | None) -> None:
     lookup = AsyncMock(return_value=1)
     program.tools = [{"name": "lookup", "function": lookup}]
     create = program.client.chat.completions.create

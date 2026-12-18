@@ -1,5 +1,6 @@
 """Expose program schemas and results through the optional MCP SDK."""
 
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
@@ -17,10 +18,10 @@ from llmprogram.program_files import program_files
 
 
 @asynccontextmanager
-async def program_server(directory: str, **options: Any):
-    server = Server("llmprogram")
-    programs = {}
-    tools = []
+async def program_server(directory: str, **options: Any) -> AsyncIterator[Server]:
+    server: Server = Server("llmprogram")
+    programs: dict[str, LLMProgram] = {}
+    tools: list[types.Tool] = []
     async with AsyncExitStack() as stack:
         for path in program_files(directory):
             program = await stack.enter_async_context(LLMProgram(str(path), **options))
@@ -38,17 +39,21 @@ async def program_server(directory: str, **options: Any):
                 )
             )
 
-        @server.list_tools()
-        async def list_tools():
+        async def list_tools() -> list[types.Tool]:
             return tools
 
-        @server.call_tool()
-        async def call_tool(name: str, arguments: dict):
+        async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            if name not in programs:
+                raise ValueError(f"Unknown tool {name!r}")
             result = await programs[name](**arguments)
             # The runtime appends a database log ID after validating the model's output.
             if "log_id" not in programs[name].config["output_schema"].get("properties", {}):
                 result = {k: v for k, v in result.items() if k != "log_id"}
             return result
+
+        # The SDK's decorators are untyped, so register the handlers by calling them.
+        server.list_tools()(list_tools)
+        server.call_tool()(call_tool)
 
         yield server
 

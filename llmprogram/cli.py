@@ -749,9 +749,16 @@ def main() -> None:
         except ModuleNotFoundError as err:
             if err.name != "mcp":
                 raise
-            parser.error("Install llmprogram[mcp] on Python 3.10 or newer")
-        asyncio.run(serve(args.directory, args.http, enable_cache=not args.no_cache,
-                          api_key=args.api_key, base_url=args.base_url))
+            parser.error("Install llmprogram[mcp] to use the mcp command")
+        asyncio.run(
+            serve(
+                args.directory,
+                args.http,
+                enable_cache=not args.no_cache,
+                api_key=args.api_key,
+                base_url=args.base_url,
+            )
+        )
         return
 
     if args.command == "generate-dataset":

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -414,6 +415,25 @@ class TestMainCLI:
             main()
 
         assert output_path.exists()
+
+    def test_main_mcp(self, temp_dir):
+        """Test main CLI with mcp command passes options to the server."""
+        argv = ["llmprogram", "mcp", str(temp_dir), "--http", "--no-cache", "--base-url", "u"]
+        with patch("sys.argv", argv):
+            with patch("llmprogram.mcp_server.serve", new=AsyncMock()) as serve:
+                main()
+        serve.assert_awaited_once_with(
+            str(temp_dir), True, enable_cache=False, api_key=None, base_url="u"
+        )
+
+    def test_main_mcp_without_sdk(self, temp_dir, capsys):
+        """Test main CLI with mcp command explains how to install the SDK."""
+        with patch("sys.argv", ["llmprogram", "mcp", str(temp_dir)]):
+            with patch.dict("sys.modules", {"mcp": None}):
+                sys.modules.pop("llmprogram.mcp_server", None)
+                with pytest.raises(SystemExit):
+                    main()
+        assert "llmprogram[mcp]" in capsys.readouterr().err
 
     def test_main_analytics(self):
         """Test main CLI with analytics command."""
